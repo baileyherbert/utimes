@@ -1,0 +1,30 @@
+[package]
+name = "utimes"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lib]
+path = "native/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3.16.2", default-features = false, features = ["napi3"] }
+napi-derive = { version = "3", default-features = false, features = ["strict"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"

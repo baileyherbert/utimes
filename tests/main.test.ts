@@ -1,331 +1,195 @@
-import fs from 'fs';
-import path from 'path';
-import * as utils from './utils';
+import { mkdirSync, mkdtempSync, rmSync, statSync, lstatSync, symlinkSync, writeFileSync, utimesSync as fsUtimesSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import type { TimeOptions } from '..';
 
-// Create the temp directory
-const tempDir = path.join(process.cwd(), 'temp');
-if (!fs.existsSync(tempDir)) {
-	fs.mkdirSync(tempDir);
+const { utimes, utimesSync, lutimes, lutimesSync } = createRequire(import.meta.url)('..') as typeof import('..');
+const supportsBirthTime = process.platform === 'win32' || process.platform === 'darwin';
+const birth = 447777200123;
+const accessed = 946684800456;
+const modified = 946684801789;
+
+let temp: string;
+let file: string;
+
+beforeEach(() => {
+	temp = mkdtempSync(join(tmpdir(), 'utimes-'));
+	file = join(temp, 'file-日🙂.txt');
+	writeFileSync(file, '');
+});
+
+afterEach(() => rmSync(temp, { recursive: true, force: true }));
+
+const modes = ['sync', 'promise', 'callback'] as const;
+type Mode = typeof modes[number];
+
+/**
+ * Calls the selected public API and lets each test await completion.
+ */
+async function change(mode: Mode, paths: string | string[], times: TimeOptions, follow = true): Promise<void> {
+	if (mode === 'sync') return (follow ? utimesSync : lutimesSync)(paths, times);
+	const update = follow ? utimes : lutimes;
+	if (mode === 'promise') return update(paths, times);
+	await new Promise<void>((resolve, reject) => {
+		expect(update(paths, times, error => {
+			if (error) reject(error);
+			else resolve();
+		})).toBeUndefined();
+	});
 }
 
-// Delete temp directory on cleanup
-afterAll(function() {
-	if (fs.existsSync(tempDir)) {
-		fs.rmdirSync(tempDir);
+/**
+ * Reads the three public timestamps, which Node rounds to whole milliseconds.
+ */
+function fileTimes(path: string, follow = true) {
+	const stat = (follow ? statSync : lstatSync)(path);
+	return { atime: stat.atime.getTime(), mtime: stat.mtime.getTime(), btime: stat.birthtime.getTime() };
+}
+
+/**
+ * Creates a file symlink, allowing Windows environments without the privilege to skip.
+ */
+function linkTo(target: string, link: string): boolean {
+	try {
+		symlinkSync(target, link, 'file');
+		return true;
 	}
-})
+	catch (error) {
+		if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+		throw error;
+	}
+}
 
-// Paths to our test subjects
-const filePath = path.join(tempDir, 'temp-file');
-const dirPath = path.join(tempDir, 'temp-dir');
+describe.each(modes)('%s', mode => {
+	test.each(['file', 'directory', 'array'])('sets individual timestamps on a %s', async subject => {
+		const directory = join(temp, 'dir');
+		mkdirSync(directory);
+		const targets = subject === 'file' ? [file] : subject === 'directory' ? [directory] : [file, directory];
 
-// Utility for non-linux tests
-const nonLinuxIt = process.platform === 'linux' ? it.skip : it;
+		await change(mode, subject === 'array' ? targets : targets[0], {
+			atime: new Date(accessed), mtime: modified, btime: birth,
+		});
 
-// Increase timeout
-jest.setTimeout(30000);
-
-// Test on a file
-describe('File', function() {
-	beforeEach(function() {
-		if (fs.existsSync(filePath)) {
-			fs.unlinkSync(filePath);
+		for (const path of targets) {
+			const times = fileTimes(path);
+			expect(times.atime).toBe(accessed);
+			expect(times.mtime).toBe(modified);
+			if (supportsBirthTime) expect(times.btime).toBe(birth);
 		}
-
-		fs.writeFileSync(filePath, 'Hello!');
-	})
-
-	afterEach(function() {
-		fs.unlinkSync(filePath);
 	});
 
-	it('Can change atime', async function() {
-		await utils.testSetTimes(filePath, { atime: 447775200000 });
-		await utils.testSetTimesCallback(filePath, { atime: 946684800000 });
-		utils.testSetTimesSync(filePath, { atime: 447775200000 });
+	test.each([modified, new Date(modified)])('sets all timestamps from %s', async value => {
+		await change(mode, file, value);
+		const times = fileTimes(file);
+		expect(times.atime).toBe(modified);
+		expect(times.mtime).toBe(modified);
+		if (supportsBirthTime) expect(times.btime).toBe(modified);
 	});
 
-	it('Can change mtime', async function() {
-		await utils.testSetTimes(filePath, { mtime: 447775200000 });
-		await utils.testSetTimesCallback(filePath, { mtime: 946684800000 });
-		utils.testSetTimesSync(filePath, { mtime: 447775200000 });
+	test('preserves the precision of omitted timestamps', async () => {
+		// Seed a sub-millisecond access time to distinguish UTIME_OMIT from a
+		// JavaScript read/modify/write cycle.
+		fsUtimesSync(file, 946684800.123456, 946684800);
+		const before = statSync(file, { bigint: true });
+		await change(mode, file, { mtime: modified, atime: 0 });
+		const after = statSync(file, { bigint: true });
+		expect(after.atimeNs).toBe(before.atimeNs);
+		expect(after.mtimeNs).toBe(BigInt(modified) * 1_000_000n);
+		if (supportsBirthTime) expect(after.birthtimeNs).toBe(before.birthtimeNs);
 	});
 
-	nonLinuxIt('Can change btime', async function() {
-		await utils.testSetTimes(filePath, { btime: 447775200000 });
-		await utils.testSetTimesCallback(filePath, { btime: 946684800000 });
-		utils.testSetTimesSync(filePath, { btime: 447775200000 });
+	test('follows a symlink with utimes and updates the link with lutimes', async ({ skip }) => {
+		const link = join(temp, 'link');
+		if (!linkTo(file, link)) skip();
+		const initialLink = fileTimes(link, false);
 
-		await utils.testSetTimes(filePath, { btime: new Date(447775200000) });
-		await utils.testSetTimesCallback(filePath, { btime: new Date(946684800000) });
-		utils.testSetTimesSync(filePath, { btime: new Date(447775200000) });
+		await change(mode, link, { mtime: modified });
+		expect(fileTimes(file).mtime).toBe(modified);
+		expect(fileTimes(link, false).mtime).toBe(initialLink.mtime);
+
+		const target = fileTimes(file);
+		await change(mode, link, { atime: accessed, mtime: birth, btime: birth }, false);
+		const times = fileTimes(link, false);
+		expect(times.atime).toBe(accessed);
+		expect(times.mtime).toBe(birth);
+		if (supportsBirthTime) expect(times.btime).toBe(birth);
+		expect(fileTimes(file)).toEqual(target);
 	});
 
-	it('Can change two times at once', async function() {
-		await utils.testSetTimes(filePath, { mtime: 223887600000, atime: 223888600000 });
-		await utils.testSetTimesCallback(filePath, { mtime: 323887600000, atime: 323888600000 });
-		utils.testSetTimesSync(filePath, { mtime: 223887600000, atime: 223888600000 });
+	test('updates a dangling symlink and reports the missing target when followed', async ({ skip }) => {
+		const link = join(temp, 'dangling');
+		if (!linkTo(join(temp, 'missing'), link)) skip();
+
+		await change(mode, link, { mtime: modified }, false);
+		expect(fileTimes(link, false).mtime).toBe(modified);
+		await expect(change(mode, link, { mtime: modified })).rejects.toThrow(`utimes '${link}'`);
 	});
 
-	it('Can change all times at once', async function() {
-		await utils.testSetTimes(filePath, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-		await utils.testSetTimesCallback(filePath, { mtime: 946684800000, atime: 946685800000, btime: 946686800000 });
-		await utils.testSetTimes(filePath, 946684800000);
-		await utils.testSetTimes(filePath, new Date(946684800000));
-		utils.testSetTimesSync(filePath, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-		utils.testSetTimesSync(filePath, 946684800000);
-		utils.testSetTimesSync(filePath, new Date(946684800000));
+	test('stops a batch at the first filesystem error', async () => {
+		const missing = join(temp, 'missing');
+		const last = join(temp, 'last');
+		writeFileSync(last, '');
+		const lastTimes = fileTimes(last);
+		await expect(change(mode, [file, missing, last], { mtime: modified })).rejects.toThrow(`utimes '${missing}'`);
+		expect(fileTimes(file).mtime).toBe(modified);
+		expect(fileTimes(last)).toEqual(lastTimes);
+	});
+
+	test('validates the entire path array before updating anything', async () => {
+		const before = fileTimes(file);
+		await expect(change(mode, [file, 'bad\0path'], { mtime: modified })).rejects.toThrow('paths[1] must be a string without null bytes');
+		expect(fileTimes(file)).toEqual(before);
+	});
+
+	test('returns successfully for empty paths or unchanged timestamps', async () => {
+		await change(mode, [], modified);
+		await change(mode, join(temp, 'missing'), {});
+		await change(mode, join(temp, 'missing'), null);
+		await change(mode, join(temp, 'missing'), undefined);
+		await change(mode, join(temp, 'missing'), 0);
 	});
 });
 
-// Test on multiple files
-describe('Multiple files', function() {
-	const files = [
-		filePath + '-1',
-		filePath + '-2',
-		filePath + '-3',
-		filePath + '-4',
-		filePath + '-5'
-	];
-
-	beforeEach(function() {
-		for (const file of files) {
-			if (fs.existsSync(file)) {
-				fs.unlinkSync(file);
-			}
-
-			fs.writeFileSync(file, 'Hello!');
-		}
-	})
-
-	afterEach(function() {
-		for (const file of files) {
-			fs.unlinkSync(file);
-		}
-	});
-
-	it('Can change atime', async function() {
-		await utils.testSetTimesMulti(files, { atime: 447775200000 });
-		await utils.testSetTimesMultiCallback(files, { atime: 946684800000 });
-		utils.testSetTimesMultiSync(files, { atime: 447775200000 });
-	});
-
-	it('Can change mtime', async function() {
-		await utils.testSetTimesMulti(files, { mtime: 447775200000 });
-		await utils.testSetTimesMultiCallback(files, { mtime: 946684800000 });
-		utils.testSetTimesMultiSync(files, { mtime: 447775200000 });
-	});
-
-	nonLinuxIt('Can change btime', async function() {
-		await utils.testSetTimesMulti(files, { btime: 447775200000 });
-		await utils.testSetTimesMultiCallback(files, { btime: 946684800000 });
-		utils.testSetTimesMultiSync(files, { btime: 447775200000 });
-	});
-
-	it('Can change two times at once', async function() {
-		await utils.testSetTimesMulti(files, { mtime: 223887600000, atime: 223888600000 });
-		await utils.testSetTimesMultiCallback(files, { mtime: 323887600000, atime: 323888600000 });
-		utils.testSetTimesMultiSync(files, { mtime: 223887600000, atime: 223888600000 });
-	});
-
-	it('Can change all times at once', async function() {
-		await utils.testSetTimesMulti(files, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-		await utils.testSetTimesMultiCallback(files, { mtime: 946684800000, atime: 946685800000, btime: 946686800000 });
-		await utils.testSetTimesMulti(files, 946684800000);
-		utils.testSetTimesMultiSync(files, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-	});
+test.each([
+	[-1, /positive integer/],
+	[1.5, /integer/],
+	[NaN, /integer/],
+	[Infinity, /must not be more than/],
+	[2 ** 48, /must not be more than/],
+	[new Date(NaN), /integer/],
+	['invalid', /number or Date/],
+	[null, /number or Date/],
+])('rejects invalid timestamps (%s)', async (value, message) => {
+	await expect(utimes(file, { atime: value as number })).rejects.toThrow(message);
 });
 
-// Test symlinks
-describe('Symbolic link', function() {
-	// I develop locally on a Windows machine and symlinks require admin privileges to create for some reason
-	// Try to create a symlink file but catch errors
-	const symLinkPath = (function() {
-		try {
-			if (fs.existsSync(filePath)) {
-				fs.unlinkSync(filePath);
-			}
-
-			const target = filePath + '-sym';
-
-			fs.writeFileSync(filePath, 'Hello!');
-			fs.symlinkSync(filePath, target);
-
-			return target;
-		}
-		catch (err) {
-			return null;
-		}
-	})();
-
-	// Skip tests if the symlink creation failed
-	const wrappedIt = symLinkPath ? it : it.skip;
-	const wrappedLinuxIt = (symLinkPath && process.platform !== 'linux') ? it : it.skip;
-
-	symLinkPath && beforeEach(function() {
-		fs.unlinkSync(symLinkPath);
-
-		if (fs.existsSync(filePath)) {
-			fs.unlinkSync(filePath);
-		}
-
-		fs.writeFileSync(filePath, 'Hello!');
-		fs.symlinkSync(filePath, symLinkPath);
-	});
-
-	afterAll(function() {
-		if (symLinkPath !== null) {
-			fs.unlinkSync(symLinkPath);
-		}
-
-		if (fs.existsSync(filePath)) {
-			fs.unlinkSync(filePath);
-		}
-	});
-
-	wrappedIt('Can change atime', async function() {
-		await utils.assertTimesUnchanged(filePath, async function() {
-			await utils.testSetTimes(symLinkPath!, { atime: 447775200000 }, false);
-			await utils.testSetTimesCallback(symLinkPath!, { atime: 946684800000 }, false);
-			utils.testSetTimesSync(symLinkPath!, { atime: 447775200000 }, false);
-		});
-	});
-
-	wrappedIt('Can change atime without affecting symlink', async function() {
-		await utils.assertTimesUnchanged(symLinkPath!, async function() {
-			await utils.testSetTimes(symLinkPath!, { atime: 447775200000 });
-			await utils.testSetTimesCallback(symLinkPath!, { atime: 946684800000 });
-			utils.testSetTimesSync(symLinkPath!, { atime: 447775200000 });
-		}, false);
-	});
-
-	wrappedIt('Can change mtime', async function() {
-		await utils.assertTimesUnchanged(filePath, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 447775200000 }, false);
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 946684800000 }, false);
-			utils.testSetTimesSync(symLinkPath!, { mtime: 447775200000 }, false);
-		});
-	});
-
-	wrappedIt('Can change mtime without affecting symlink', async function() {
-		await utils.assertTimesUnchanged(symLinkPath!, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 447775200000 });
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 946684800000 });
-			utils.testSetTimesSync(symLinkPath!, { mtime: 447775200000 });
-		}, false);
-	});
-
-	wrappedLinuxIt('Can change btime', async function() {
-		await utils.assertTimesUnchanged(filePath, async function() {
-			await utils.testSetTimes(symLinkPath!, { btime: 447775200000 }, false);
-			await utils.testSetTimesCallback(symLinkPath!, { btime: 946684800000 }, false);
-			utils.testSetTimesSync(symLinkPath!, { btime: 447775200000 }, false);
-		});
-	});
-
-	wrappedLinuxIt('Can change btime without affecting symlink', async function() {
-		await utils.assertTimesUnchanged(symLinkPath!, async function() {
-			await utils.testSetTimes(symLinkPath!, { btime: 447775200000 });
-			await utils.testSetTimesCallback(symLinkPath!, { btime: 946684800000 });
-			utils.testSetTimesSync(symLinkPath!, { btime: 447775200000 });
-		}, false);
-	});
-
-	wrappedIt('Can change two times at once', async function() {
-		await utils.assertTimesUnchanged(filePath, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 223887600000, atime: 223888600000 }, false);
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 323887600000, atime: 323888600000 }, false);
-		});
-	});
-
-	wrappedIt('Can change two times at once without affecting symlink', async function() {
-		await utils.assertTimesUnchanged(symLinkPath!, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 223887600000, atime: 223888600000 });
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 323887600000, atime: 323888600000 });
-		}, false);
-	});
-
-	wrappedIt('Can change all times at once', async function() {
-		await utils.assertTimesUnchanged(filePath, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 }, false);
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 946684800000, atime: 946685800000, btime: 946686800000 }, false);
-		});
-	});
-
-	wrappedIt('Can change all times at once without affecting symlink', async function() {
-		await utils.assertTimesUnchanged(symLinkPath!, async function() {
-			await utils.testSetTimes(symLinkPath!, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-			await utils.testSetTimesCallback(symLinkPath!, { mtime: 946684800000, atime: 946685800000, btime: 946686800000 });
-		}, false);
-	});
+test('reports the system error and operation for missing files', () => {
+	const missing = join(temp, 'missing');
+	const message = process.platform === 'win32' ? 'The system cannot find the file specified' : 'No such file or directory';
+	expect(() => utimesSync(missing, modified)).toThrow(`${message}, utimes '${missing}'`);
+	expect(() => lutimesSync(missing, modified)).toThrow(`${message}, lutimes '${missing}'`);
 });
 
-// Test on a directory
-describe('Directory', function() {
-	beforeEach(function() {
-		if (fs.existsSync(dirPath)) {
-			fs.rmdirSync(dirPath);
-		}
-
-		fs.mkdirSync(dirPath);
-	})
-
-	afterEach(async function() {
-		fs.rmdirSync(dirPath);
-	});
-
-	it('Can change atime', async function() {
-		await utils.testSetTimes(dirPath, { atime: 447775200000 });
-		await utils.testSetTimesCallback(dirPath, { atime: 946684800000 });
-	});
-
-	it('Can change mtime', async function() {
-		await utils.testSetTimes(dirPath, { mtime: 447775200000 });
-		await utils.testSetTimesCallback(dirPath, { mtime: 946684800000 });
-	});
-
-	nonLinuxIt('Can change btime', async function() {
-		await utils.testSetTimes(dirPath, { btime: 447775200000 });
-		await utils.testSetTimesCallback(dirPath, { btime: 946684800000 });
-	});
-
-	it('Can change two times at once', async function() {
-		await utils.testSetTimes(dirPath, { mtime: 223887600000, atime: 223888600000 });
-		await utils.testSetTimesCallback(dirPath, { mtime: 323887600000, atime: 323888600000 });
-	});
-
-	it('Can change all times at once', async function() {
-		await utils.testSetTimes(dirPath, { mtime: 447775200000, atime: 447776200000, btime: 447777200000 });
-		await utils.testSetTimesCallback(dirPath, { mtime: 946684800000, atime: 946685800000, btime: 946686800000 });
-	});
+test.skipIf(!supportsBirthTime)('sets only the birth time', () => {
+	const before = fileTimes(file);
+	utimesSync(file, { btime: birth });
+	expect(fileTimes(file)).toEqual({ ...before, btime: birth });
 });
 
-describe('Errors', function() {
-	it('Throws for missing files', async function() {
-		const filePath = path.join(tempDir, 'nonexistent-file');
+test.skipIf(supportsBirthTime)('accepts a birth time on platforms that omit it', async () => {
+	const before = fileTimes(file);
+	await utimes(file, { btime: birth });
+	expect(fileTimes(file)).toEqual(before);
+});
 
-		await (async () => {
-			const error = await utils.invoke(filePath, { atime: 447775200000 }, true);
-			expect(typeof error).toBe('string');
+test.skipIf(process.platform !== 'win32')('sets timestamps on long Windows paths', () => {
+	const directory = join(temp, ...Array.from({ length: 4 }, () => 'Directory-'.repeat(9)));
+	mkdirSync(directory, { recursive: true });
+	const longPath = join(directory, 'file.txt');
+	writeFileSync(longPath, '');
 
-			if (process.platform === 'win32') {
-				expect(error).toEqual(`The system cannot find the file specified, utimes '${filePath}'`);
-			}
-			else {
-				expect(error).toEqual(`No such file or directory, utimes '${filePath}'`);
-			}
-		})();
-
-		await (async () => {
-			const error = await utils.invokeCallback(filePath, { atime: 447775200000 }, false);
-			expect(typeof error).toBe('string');
-
-			if (process.platform === 'win32') {
-				expect(error).toEqual(`The system cannot find the file specified, lutimes '${filePath}'`);
-			}
-			else {
-				expect(error).toEqual(`No such file or directory, lutimes '${filePath}'`);
-			}
-		})();
-	});
+	utimesSync(longPath, { mtime: modified });
+	expect(fileTimes(longPath).mtime).toBe(modified);
 });

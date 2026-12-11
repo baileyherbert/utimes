@@ -1,0 +1,19 @@
+[
+  { "id": "darwin-x64", "target": "x86_64-apple-darwin", "runner": "macos-15-intel", "suite": true },
+  { "id": "darwin-arm64", "target": "aarch64-apple-darwin", "runner": "macos-15", "suite": true },
+  { "id": "win32-x64", "target": "x86_64-pc-windows-msvc", "runner": "windows-2025", "suite": true },
+  { "id": "win32-arm64", "target": "aarch64-pc-windows-msvc", "runner": "windows-11-arm", "suite": true },
+  { "id": "win32-ia32", "target": "i686-pc-windows-msvc", "runner": "windows-2025", "nodeArch": "x86" },
+  { "id": "linux-x64-gnu", "target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-24.04", "glibc": "2.17", "suite": true },
+  { "id": "linux-arm64-gnu", "target": "aarch64-unknown-linux-gnu", "runner": "ubuntu-24.04-arm", "glibc": "2.17", "suite": true },
+  { "id": "linux-arm-gnu", "target": "armv7-unknown-linux-gnueabihf", "runner": "ubuntu-24.04", "glibc": "2.17", "dockerPlatform": "linux/arm/v7", "image": "node:22-bookworm-slim", "qemu": "arm" },
+  { "id": "linux-ia32-gnu", "target": "i686-unknown-linux-gnu", "runner": "ubuntu-24.04", "glibc": "2.17", "dockerPlatform": "linux/386", "image": "debian:bookworm-slim", "aptNode": true },
+  { "id": "linux-ppc64-gnu", "target": "powerpc64le-unknown-linux-gnu", "runner": "ubuntu-24.04", "glibc": "2.19", "dockerPlatform": "linux/ppc64le", "image": "node:24-bookworm-slim", "qemu": "ppc64le" },
+  { "id": "linux-s390x-gnu", "target": "s390x-unknown-linux-gnu", "runner": "ubuntu-24.04", "glibc": "2.20", "dockerPlatform": "linux/s390x", "image": "node:24-trixie-slim", "qemu": "s390x" },
+  { "id": "linux-riscv64-gnu", "target": "riscv64gc-unknown-linux-gnu", "runner": "ubuntu-24.04", "glibc": "2.29", "dockerPlatform": "linux/riscv64", "image": "debian:trixie-slim", "qemu": "riscv64", "aptNode": true },
+  { "id": "linux-x64-musl", "target": "x86_64-unknown-linux-musl", "runner": "ubuntu-24.04", "dockerPlatform": "linux/amd64", "image": "node:24-alpine" },
+  { "id": "linux-arm64-musl", "target": "aarch64-unknown-linux-musl", "runner": "ubuntu-24.04-arm", "dockerPlatform": "linux/arm64", "image": "node:24-alpine" },
+  { "id": "linux-arm-musl", "target": "armv7-unknown-linux-musleabihf", "runner": "ubuntu-24.04", "dockerPlatform": "linux/arm/v7", "image": "node:22-alpine", "qemu": "arm" },
+  { "id": "freebsd-x64", "target": "x86_64-unknown-freebsd", "runner": "ubuntu-24.04", "freebsd": "x86-64" },
+  { "id": "freebsd-arm64", "target": "aarch64-unknown-freebsd", "runner": "ubuntu-24.04-arm", "freebsd": "arm64" }
+]

@@ -63,3 +63,5 @@ artifacts/
 lib/
 build-tmp*/
 packages/
+/prebuilds/
+/target/

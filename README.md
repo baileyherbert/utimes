@@ -1,105 +1,61 @@
 # utimes
 
-Native addon to change the creation time (`btime`), modified time (`mtime`), and access time (`atime`) of files, directories, and symbolic links on Windows, macOS, and Linux.
+`utimes` changes the creation time (`btime`), modification time (`mtime`), and access time (`atime`) of files, directories, and symlinks. It uses a Rust addon through Node-API and supports Node.js 10.2 and later.
 
-## Installation
+## Install
 
-```
+```sh
 npm install utimes
 ```
 
+The npm tarball contains all prebuilt addons. The package loads the matching binary on first use and has zero runtime dependencies or install scripts.
+
+| Operating system | Prebuilt architectures |
+| --- | --- |
+| macOS | x64, arm64 |
+| Windows | x64, arm64, ia32 |
+| Linux (glibc) | x64, arm64, armv7 hard-float, ia32, ppc64le, s390x, riscv64 |
+| Linux (musl / Alpine) | x64, arm64, armv7 hard-float |
+| FreeBSD | x64, arm64 |
+
+The Linux builds target glibc 2.17 on x64, ia32, arm64, and armv7, 2.19 on ppc64le, 2.20 on s390x, and 2.29 on riscv64. Each build also requires a Node.js executable for its architecture.
+
+When a prebuild is missing, the package uses Node's filesystem API for `atime` and `mtime`. Changing symlink timestamps through this fallback requires Node.js 14.5 or newer. Setting `btime` is supported by the macOS and Windows addons, subject to the underlying filesystem.
+
 ## Usage
 
-### Files & directories
-
-The `utimes()` function is used to update the timestamps on files and directories. For paths which resolve to symbolic links, the link's target file will be changed instead.
+Pass a Unix timestamp in milliseconds, a `Date`, or an object with individual times. Omit a timestamp or pass `0` to keep its current value. Each function accepts a path or an array of paths. Path arrays are processed in order and stop at the first error.
 
 ```ts
-import { utimes } from 'utimes';
+import { utimes, utimesSync, lutimes, lutimesSync } from 'utimes';
 
-// Change all times at once
 await utimes('/path/to/file', 447775200000);
+await utimes(['/path/to/file', '/path/to/directory'], { mtime: new Date() });
+utimesSync('/path/to/file', { atime: 946684800000 });
 
-// Change specific times (set to undefined or 0 to keep the same value)
-await utimes('/path/to/file', {
-    btime: 447775200000,
-    mtime: undefined,
-    atime: undefined
+await lutimes('/path/to/symlink', { mtime: 946684800000 });
+lutimesSync('/path/to/symlink', { btime: 447775200000 });
+
+utimes('/path/to/file', { mtime: 946684800000 }, error => {
+    if (error) console.error(error);
 });
 ```
 
-### Symbolic links
+`utimes` and `utimesSync` follow symlinks. `lutimes` and `lutimesSync` update the link itself when the final path component is a link. Native filesystem errors include the operation and the path.
 
-The `lutimes()` function is identical to `utimes()`, but for paths which resolve to symbolic links, the links themselves will be changed, and their target files will be unaffected.
+## Development
 
-```ts
-import { lutimes } from 'utimes';
+Use Node.js 24, Rust 1.88 or newer, and a linker for the host platform. The package has no runtime environment variables.
 
-await lutimes('/path/to/symlink', {
-    btime: 447775200000
-});
+```sh
+npm ci
+npm run dev
 ```
 
-### Callbacks
+`npm run dev` builds the local addon and TypeScript wrapper, then opens Vitest in watch mode. Run `npm run build && npm test` for a one-off build and test run.
 
-You can provide a function as the last argument to activate callback mode. The first parameter of the callback will be the error if applicable (or `undefined` otherwise).
-If you're looking for maximum performance, using callbacks is recommended to avoid the slight delay in promise resolution.
+GitHub Actions builds the platform matrix, verifies native loading, and assembles one `npm-package` artifact. With all prebuilds present in `prebuilds/`, `npm run pack:release` creates the same tarball in `packages/`. [Workflow](.github/workflows/ci.yml) · [Platform matrix](scripts/platforms.json)
 
-```ts
-utimes('/path/to/file', 447775200000, function(error) {
-    // Do something!
-});
-```
+To prepare a versioned tarball, manually run the workflow on a `vX.Y.Z` tag. Publishing is opt-in through the workflow's `publish` input on that tag and requires an npm trusted publisher configured for `ci.yml`. Prereleases go to the `next` dist-tag. [npm trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/)
 
-### Working synchronously
-
-This package also offers synchronous versions of its functions.
-
-```ts
-import { utimesSync, lutimesSync } from 'utimes';
-
-utimesSync('/path/to/file', 447775200000);
-lutimesSync('/path/to/symlink', 447775200000);
-```
-
-### Errors
-
-This package throws descriptive and user-friendly error messages. These messages come from the operating system and may not be consistent between platforms. Here's an example:
-
-```ts
-Error {
-    message: "No such file or directory, utimes '/path/to/file'"
-}
-```
-
-## Prebuilt binaries
-
-This package uses C++ bindings that must be built for the current operating system and architecture. Because build tools are often not available, prebuilt binaries are provided for common platforms, and will be downloaded where applicable during package installation. These binaries are public and can be found on the [releases page](https://github.com/baileyherbert/utimes/releases).
-
-The latest version of `utimes` provides the following prebuilt binaries:
-
-|            | x86 | x64 | armv7 | arm64 |
-| ---------- | --- | --- | ----- | ----- |
-| **win32**  | ✅  | ✅  | -     | -     |
-| **darwin** | ✅  | ✅  | -     | -     |
-| **linux**  | ✅  | ✅  | ✅    | ✅    |
-
-If the native binding cannot be downloaded nor built, the package will fall back to using the built-in `fs` functions. This means `btime` will not be modifiable on any platform, and performance will decrease moderately.
-
-## Caveats
-
-- Linux does not support setting `btime` and attempts to do so will be silently ignored. Other changes set at the same time will still be applied, so you don't need to check for this yourself.
-- File descriptors are not supported.
-
-## Credits
-
-This was originally a fork of [@ronomon/utimes](https://www.npmjs.com/package/@ronomon/utimes) with cross-platform improvements by [Jule-](https://github.com/Jule-). It's not backwards compatible. For those who are migrating from that package, here are the notable changes:
-
-- Provides a native binding for all platforms
-- Provides prebuilt binaries to fix common installation issues
-- Supports synchronous operations
-- Supports changing timestamps for symbolic links (with [`lutimes`](#symbolic-links))
-- Throws descriptive error messages
-- Modern API with both promises and callbacks written in TypeScript
-
-Huge thanks to all of the [contributors](https://github.com/baileyherbert/utimes/graphs/contributors) who helped with maintaining and improving this package!
+Originally forked from `@ronomon/utimes` with cross-platform improvements by Jule-. [Original package](https://www.npmjs.com/package/@ronomon/utimes) · [Jule-](https://github.com/Jule-)

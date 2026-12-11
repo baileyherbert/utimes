@@ -1,39 +1,11 @@
 {
+	"extends": "../tsconfig.json",
 	"compilerOptions": {
-		"outDir": "dist",
-
-		"module": "commonjs",
-		"moduleResolution": "node",
-
-		"target": "es6",
-		"lib": ["es6"],
-		"types": ["jest", "node"],
-
-		"declaration": false,
-		"declarationMap": false,
-		"sourceMap": true,
-
-		"downlevelIteration": true,
-		"esModuleInterop": true,
-		"experimentalDecorators": true,
-		"resolveJsonModule": true,
-
-		"alwaysStrict": true,
-		"strict": true,
-		"noEmitOnError": true,
-		"noFallthroughCasesInSwitch": true,
-		"noUnusedLocals": false,
-		"noUnusedParameters": false,
-		"noImplicitReturns": true,
-		"importsNotUsedAsValues": "remove",
-
-		"skipLibCheck": true,
-		"stripInternal": false,
-		"removeComments": false,
-		"noEmit": true,
-
-		"newLine": "lf"
+		"module": "ESNext",
+		"moduleResolution": "Bundler",
+		"target": "ES2022",
+		"rootDir": ".",
+		"noEmit": true
 	},
-	"include": ["**/*.ts", "../src/**/*.ts"],
-	"exclude": []
+	"include": ["**/*.ts"]
 }

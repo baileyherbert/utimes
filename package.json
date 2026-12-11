@@ -1,13 +1,12 @@
 {
 	"name": "utimes",
 	"version": "0.0.0",
-	"description": "Native addon to change the btime, mtime, and atime of a file on Windows, macOS, and Linux.",
+	"description": "Rust-powered Node.js addon to change file, directory, and symlink timestamps.",
 	"main": "dist/main.js",
 	"types": "dist/main.d.ts",
 	"files": [
-		"binding.gyp",
-		"dist/**/*",
-		"cpp/**/*"
+		"dist/",
+		"prebuilds/*.node"
 	],
 	"homepage": "https://github.com/baileyherbert/utimes",
 	"repository": "github:baileyherbert/utimes",
@@ -29,45 +28,20 @@
 		"utimes"
 	],
 	"engines": {
-		"node": ">=10.0.0"
+		"node": ">=10.2.0"
 	},
 	"license": "MIT",
 	"scripts": {
-		"install": "node-pre-gyp install --fallback-to-build",
-		"build": "node-pre-gyp clean configure build package && copyfiles -f ./build/stage/**/*.tar.gz packages",
-		"tsc": "rimraf dist && tsc",
-		"test": "jest"
-	},
-	"dependencies": {
-		"@mapbox/node-pre-gyp": "^1.0.11",
-		"node-addon-api": "^4.3.0"
+		"dev": "npm run build && vitest",
+		"build": "npm run build:native && npm run build:js",
+		"build:native": "node scripts/build-native.mjs",
+		"build:js": "tsc",
+		"pack:release": "npm run build:js && node scripts/pack-release.mjs",
+		"test": "tsc -p tests && vitest run"
 	},
 	"devDependencies": {
-		"@types/jest": "^27.0.1",
-		"@types/node": "^16.9.0",
-		"copyfiles": "^2.4.1",
-		"jest": "^25.5.4",
-		"rimraf": "^3.0.2",
-		"ts-jest": "^25.5.1",
-		"typescript": "^3.9.10"
-	},
-	"binary": {
-		"module_name": "utimes",
-		"module_path": "./lib/binding/napi-v{napi_build_version}",
-		"host": "https://github.com/baileyherbert/utimes/releases/download/",
-		"remote_path": "v{version}",
-		"package_name": "{module_name}-v{version}-napi-v{napi_build_version}-{platform}-{arch}.tar.gz",
-		"napi_versions": [
-			3
-		]
-	},
-	"jest": {
-		"preset": "ts-jest",
-		"testEnvironment": "node",
-		"globals": {
-			"ts-jest": {
-				"tsconfig": "tests/tsconfig.json"
-			}
-		}
+		"@types/node": "^24.19.2",
+		"typescript": "~6.0.3",
+		"vitest": "^5.1.0"
 	}
 }

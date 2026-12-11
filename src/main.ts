@@ -1,480 +1,9 @@
-let _fsResolved: typeof import('fs');
-let _pathResolved: typeof import('path');
-let _bindingResolved: any;
+type Paths = string | string[];
+type Callback = (error?: Error) => void;
 
 /**
- * Wrapper on the `require` function to trick bundlers and avoid including mapbox dependencies.
- *
- * @param name
- * @returns
- */
-const __require = (name: string) => require(name);
-
-/**
- * Resolves the `fs` module and caches it.
- *
- * @returns
- */
-function fs() {
-	if (!_fsResolved) {
-		_fsResolved = __require('fs');
-	}
-
-	return _fsResolved;
-}
-
-/**
- * Resolves the `path` module and caches it.
- *
- * @returns
- */
-function path() {
-	if (!_pathResolved) {
-		_pathResolved = __require('path');
-	}
-
-	return _pathResolved;
-}
-
-/**
- * The native addon binding.
- */
-function nativeAddon() {
-	if (_bindingResolved === undefined) {
-		const gyp = __require('@mapbox/node-pre-gyp');
-		const packagePath = path().resolve(path().join(__dirname, '../package.json'));
-		const addonPath: string = gyp.find(packagePath);
-
-		if (!fs().existsSync(addonPath)) {
-			return _bindingResolved = null;
-		}
-
-		_bindingResolved = __require(addonPath);
-	}
-
-	return _bindingResolved;
-};
-
-/**
- * Whether or not the current platform supports the native addon.
- */
-function useNativeAddon() {
-	if (typeof process !== 'undefined' && ['darwin', 'win32', 'linux'].indexOf(process.platform) >= 0) {
-		if (_bindingResolved === undefined) {
-			nativeAddon();
-		}
-
-		if (_bindingResolved === null) {
-			return false;
-		}
-
-		return true;
-	}
-
-	return false;
-}
-
-/**
- * Updates the timestamps on the given path(s).
- *
- * If a `callback` function is provided, it will be invoked after the operation completes with an optional error
- * argument. Otherwise, a promise will be returned.
- *
- * @param path
- * @param options
- * @param callback
- */
-export function utimes(path: Paths, options: TimeOptions): Promise<void>;
-export function utimes(path: Paths, options: TimeOptions, callback: Callback): void;
-export function utimes(path: Paths, options: TimeOptions, callback?: Callback) {
-	return invokeWrapped(path, options, true, callback);
-}
-
-/**
- * Synchronously updates the timestamps on the given path(s).
- *
- * @param path
- * @param options
- */
-export function utimesSync(path: Paths, options: TimeOptions): void {
-	return invokeUTimesSync(path, options, true);
-}
-
-
-/**
- * Updates the timestamps on the given path(s). If the path(s) point to a symbolic link, then the timestamps of
- * the symbolic link itself are changed.
- *
- * If a `callback` function is provided, it will be invoked after the operation completes with an optional error
- * argument. Otherwise, a promise will be returned.
- *
- * @param path
- * @param options
- * @param callback
- */
-export function lutimes(path: Paths, options: TimeOptions): Promise<void>;
-export function lutimes(path: Paths, options: TimeOptions, callback: Callback): void;
-export function lutimes(path: Paths, options: TimeOptions, callback?: Callback) {
-	return invokeWrapped(path, options, false, callback);
-}
-
-/**
- * Synchronously updates the timestamps on the given path(s).
- *
- * @param path
- * @param options
- */
-export function lutimesSync(path: Paths, options: TimeOptions): void {
-	return invokeUTimesSync(path, options, false);
-}
-
-/**
- * Invokes utimes with the given options, and implements callbacks/promises based on the parameters.
- *
- * @param path
- * @param options
- * @param resolveLinks
- * @param callback
- * @returns
- */
-function invokeWrapped(path: Paths, options: TimeOptions, resolveLinks: boolean, callback?: Callback) {
-	if (typeof callback === 'function') {
-		return invokeUTimes(path, options, resolveLinks, callback);
-	}
-	else {
-		return new Promise<void>((resolve, reject) => {
-			invokeUTimes(path, options, resolveLinks, error => {
-				if (typeof error !== 'undefined') {
-					reject(error);
-				}
-				else {
-					resolve();
-				}
-			});
-		});
-	}
-}
-
-/**
- * Invokes utimes with the given options.
- *
- * @param path A string path or an array of string paths.
- * @param options The timestamps to use.
- * @param resolveLinks Whether or not to resolve symbolic links and update their target file instead.
- * @param callback Function to invoke when completed.
- * @returns
- */
-function invokeUTimes(path: Paths, options: TimeOptions, resolveLinks: boolean, callback: Callback) {
-	if (typeof process === 'undefined') {
-		return callback();
-	}
-
-	const targets = getNormalizedPaths(path);
-	const times = getNormalizedOptions(options);
-	const flags = getFlags(times);
-
-	const invokeAtIndex = (index: number) => {
-		const target = targets[index];
-
-		if (target === undefined) {
-			return callback();
-		}
-
-		// Invoke the native addon on supported platforms
-		if (useNativeAddon()) {
-			invokeBindingAsync(
-				target,
-				times,
-				flags,
-				resolveLinks,
-				error => error !== undefined ? callback(error) : invokeAtIndex(index + 1)
-			);
-		}
-
-		// Fall back to using `fs.utimes` for other platforms
-		else {
-			fs()[resolveLinks ? 'stat' : 'lstat'](target, (statsErr, stats) => {
-				if (statsErr) return callback(statsErr);
-
-				fs()[resolveLinks ? 'utimes' : 'lutimes'](
-					target,
-					(flags & 4 ? times.atime : stats.atime.getTime()) / 1000,
-					(flags & 2 ? times.mtime : stats.mtime.getTime()) / 1000,
-					error => error ? callback(error) : invokeAtIndex(index + 1)
-				);
-			});
-		}
-	};
-
-	// Return if there's nothing to do
-	if (!flags || !targets.length) {
-		return callback();
-	}
-
-	// Start setting timestamps
-	invokeAtIndex(0);
-}
-
-/**
- * Invokes utimes synchronously with the given options.
- *
- * @param path A string path or an array of string paths.
- * @param options The timestamps to use.
- * @param resolveLinks Whether or not to resolve symbolic links and update their target file instead.
- * @returns
- */
-function invokeUTimesSync(path: Paths, options: TimeOptions, resolveLinks: boolean) {
-	if (typeof process === 'undefined') {
-		return;
-	}
-
-	const targets = getNormalizedPaths(path);
-	const times = getNormalizedOptions(options);
-	const flags = getFlags(times);
-
-	const invokeAtIndex = (index: number) => {
-		const target = targets[index];
-
-		if (target === undefined) {
-			return;
-		}
-
-		// Invoke the native addon on supported platforms
-		if (useNativeAddon()) {
-			invokeBindingSync(target, times, flags, resolveLinks);
-			invokeAtIndex(index + 1);
-		}
-
-		// Fall back to using `fs.utimes` for other platforms
-		else {
-			const stats = fs()[resolveLinks ? 'statSync' : 'lstatSync'](target);
-
-			fs()[resolveLinks ? 'utimesSync' : 'lutimesSync'](
-				target,
-				(flags & 4 ? times.atime : stats.atime.getTime()) / 1000,
-				(flags & 2 ? times.mtime : stats.mtime.getTime()) / 1000
-			);
-
-			invokeAtIndex(index + 1);
-		}
-	};
-
-	// Return if there's nothing to do
-	if (!flags || !targets.length) {
-		return;
-	}
-
-	// Start setting timestamps
-	invokeAtIndex(0);
-}
-
-/**
- * Converts the given string or string array into a guaranteed array of strings.
- *
- * @param paths
- */
-function getNormalizedPaths(paths: Paths): string[] {
-	if (typeof paths === 'string') {
-		assertPath('path', paths);
-		return [paths];
-	}
-
-	if (Array.isArray(paths)) {
-		for (let i = 0; i < paths.length; i++) {
-			const path = paths[i];
-			assertPath(`paths[${i}]`, path);
-		}
-
-		return paths;
-	}
-
-	throw new Error('Path must be a string or array');
-}
-
-/**
- * Replaces missing options with zero values.
- *
- * @param options
- */
-function getNormalizedOptions(options: TimeOptions): NormalizedTimeOptions {
-	if (typeof options === 'number') {
-		options = {
-			btime: options,
-			mtime: options,
-			atime: options
-		};
-	}
-
-	if (options instanceof Date) {
-		options = {
-			btime: options.getTime(),
-			mtime: options.getTime(),
-			atime: options.getTime()
-		};
-	}
-
-	if (typeof options === 'undefined' || options === null) {
-		options = {
-			btime: 0,
-			mtime: 0,
-			atime: 0
-		};
-	}
-
-	if (typeof options !== 'object') {
-		throw new Error('Options must be an object');
-	}
-
-	const btime = getTime('btime', options.btime);
-	const mtime = getTime('mtime', options.mtime);
-	const atime = getTime('atime', options.atime);
-
-	assertTimestamp('btime', btime);
-	assertTimestamp('mtime', mtime);
-	assertTimestamp('atime', atime);
-
-	return {
-		btime: btime || 0,
-		mtime: mtime || 0,
-		atime: atime || 0
-	};
-}
-
-/**
- * Converts a time input into a timestamp number.
- *
- * @param key
- * @param input
- * @returns
- */
-function getTime(key: string, input?: Date | number): number | undefined {
-	if (typeof input === 'number' || typeof input === 'undefined') {
-		return input;
-	}
-
-	if (typeof input === 'object' && typeof input.getTime === 'function') {
-		return input.getTime();
-	}
-
-	throw new Error(key + ' must be a number or Date');
-}
-
-/**
- * Calculates the flags to send to the binding.
- *
- * @param options
- */
-function getFlags(options: NormalizedTimeOptions): number {
-	let flags = 0;
-
-	if (options.btime) flags |= 1;
-	if (options.mtime) flags |= 2;
-	if (options.atime) flags |= 4;
-
-	return flags;
-}
-
-/**
- * Calls the binding and invokes a callback function.
- *
- * @param path
- * @param times
- * @param flags
- */
-function invokeBindingAsync(path: string, times: NormalizedTimeOptions, flags: number, resolveLinks: boolean, callback: Callback): void {
-	nativeAddon().utimes(getPathBuffer(path), flags, times.btime, times.mtime, times.atime, resolveLinks, (result?: Error) => {
-		if (typeof result !== 'undefined') {
-			const name = resolveLinks ? 'utimes' : 'lutimes';
-			const message = result.message.trim().replace(/\.$/, '');
-			callback(new Error(`${message}, ${name} '${path}'`));
-			return;
-		}
-
-		callback();
-	});
-}
-
-/**
- * Calls the binding synchronously.
- *
- * @param path
- * @param times
- * @param flags
- */
-function invokeBindingSync(path: string, times: NormalizedTimeOptions, flags: number, resolveLinks: boolean): void {
-	try {
-		nativeAddon().utimesSync(getPathBuffer(path), flags, times.btime, times.mtime, times.atime, resolveLinks);
-	}
-	catch (error) {
-		const name = resolveLinks ? 'utimes' : 'lutimes';
-		const message = (<any>error).message.trim().replace(/\.$/, '');
-		throw new Error(`${message}, ${name} '${path}'`);
-	}
-}
-
-/**
- * Converts a path string into a buffer.
- *
- * @param target
- * @returns
- */
-function getPathBuffer(target: string) {
-	const targetLong = (path() as any)._makeLong(target);
-	const buffer = Buffer.alloc(Buffer.byteLength(targetLong, 'utf-8') + 1);
-
-	buffer.write(targetLong, 0, buffer.length - 1, 'utf-8');
-	buffer[buffer.length - 1] = 0;
-
-	if (buffer.indexOf(0) !== buffer.length - 1) {
-		throw new Error('Path must be a string without null bytes');
-	}
-
-	return buffer;
-}
-
-/**
- * @param key
- * @param value
- */
-function assertPath(key: string, value: any) {
-	if (typeof value !== 'string') {
-		throw new Error(key + ' must be a string');
-	}
-
-	if (value.length === 0) {
-		throw new Error(key + ' must not be empty');
-	}
-
-	if (value.indexOf('\u0000') !== -1) {
-		throw new Error(key + ' must be a string without null bytes');
-	}
-}
-
-function assertTimestamp(key: string, value: any) {
-	if (value === undefined) {
-		return;
-	}
-
-	if (typeof value !== 'number') {
-		throw new Error(key + ' must be a number or undefined');
-	}
-
-	if (Math.floor(value) !== value) {
-		throw new Error(key + ' must be an integer');
-	}
-
-	if (value < 0) {
-		throw new Error(key + ' must be a positive integer');
-	}
-
-	if (value > Math.pow(2, 48) - 1) {
-		throw new Error(key + ' must not be more than ' + (Math.pow(2, 48) - 1));
-	}
-}
-
-/**
- * Options for choosing which timestamps to set on files. You can supply a single number to set that as the
- * timestamp for all three, or supply individual timestamps within an object.
+ * A Unix timestamp in milliseconds, a Date, or individual timestamps.
+ * Zero and undefined leave the corresponding timestamp alone.
  */
 export type TimeOptions = Date | number | null | undefined | {
 	/**
@@ -493,21 +22,223 @@ export type TimeOptions = Date | number | null | undefined | {
 	atime?: Date | number;
 };
 
-type Paths = string | string[];
-type Callback = (error?: Error) => void;
-type NormalizedTimeOptions = {
-	/**
-	 * The birth time in milliseconds.
-	 */
-	btime: number;
+type Times = [birth: number, modified: number, accessed: number];
 
-	/**
-	 * The modification time in milliseconds.
-	 */
-	mtime: number;
-
-	/**
-	 * The access time in milliseconds.
-	 */
-	atime: number;
+type NativeBinding = {
+	setTimes(paths: string[], ...args: [...Times, followLinks: boolean]): Promise<void>;
+	setTimesSync(paths: string[], ...args: [...Times, followLinks: boolean]): void;
 };
+
+let binding: NativeBinding | null | undefined;
+
+/**
+ * Updates timestamps on files and directories, following symbolic links.
+ * Returns a promise when called without a callback.
+ */
+export function utimes(path: Paths, options: TimeOptions): Promise<void>;
+export function utimes(path: Paths, options: TimeOptions, callback: Callback): void;
+export function utimes(path: Paths, options: TimeOptions, callback?: Callback): Promise<void> | void {
+	return invoke(path, options, true, callback);
+}
+
+/**
+ * Synchronously updates timestamps on files and directories, following symbolic links.
+ */
+export function utimesSync(path: Paths, options: TimeOptions): void {
+	updateSync(path, options, true);
+}
+
+/**
+ * Updates timestamps on the symbolic link itself when the path ends in a link.
+ * Returns a promise when called without a callback.
+ */
+export function lutimes(path: Paths, options: TimeOptions): Promise<void>;
+export function lutimes(path: Paths, options: TimeOptions, callback: Callback): void;
+export function lutimes(path: Paths, options: TimeOptions, callback?: Callback): Promise<void> | void {
+	return invoke(path, options, false, callback);
+}
+
+/**
+ * Synchronously updates timestamps on the symbolic link itself when the path ends in a link.
+ */
+export function lutimesSync(path: Paths, options: TimeOptions): void {
+	updateSync(path, options, false);
+}
+
+/**
+ * Converts synchronous validation failures to promise rejections in promise mode.
+ */
+function invoke(paths: Paths, options: TimeOptions, followLinks: boolean, callback?: Callback) {
+	if (typeof callback === 'function') {
+		update(paths, options, followLinks, callback);
+		return;
+	}
+
+	return new Promise<void>((resolve, reject) => {
+		update(paths, options, followLinks, error => error === undefined ? resolve() : reject(error));
+	});
+}
+
+/**
+ * Queues a native batch or falls back to the asynchronous Node filesystem API.
+ */
+function update(paths: Paths, options: TimeOptions, followLinks: boolean, callback: Callback): void {
+	if (typeof process === 'undefined') return callback();
+
+	const targets = normalizePaths(paths);
+	const times = normalizeTimes(options);
+	if (!targets.length || !times.some(Boolean)) return callback();
+
+	const native = loadBinding();
+	const operation = native
+		? native.setTimes(targets, ...times, followLinks)
+		: updateFallback(targets, times, followLinks);
+
+	// Schedule the callback outside the promise chain so a callback exception
+	// reaches Node as an uncaught exception, like a native or fs callback.
+	void operation.then(
+		() => process.nextTick(callback),
+		error => process.nextTick(callback, error)
+	);
+}
+
+/**
+ * Applies a native batch or updates each path with the synchronous Node filesystem API.
+ */
+function updateSync(paths: Paths, options: TimeOptions, followLinks: boolean): void {
+	if (typeof process === 'undefined') return;
+
+	const targets = normalizePaths(paths);
+	const times = normalizeTimes(options);
+	if (!targets.length || !times.some(Boolean)) return;
+
+	const native = loadBinding();
+	if (native) {
+		native.setTimesSync(targets, ...times, followLinks);
+		return;
+	}
+
+	const [, mtime, atime] = times;
+	if (!mtime && !atime) return;
+
+	const fs = require('fs') as typeof import('fs');
+	const stat = followLinks ? fs.statSync : fs.lstatSync;
+	const set = followLinks ? fs.utimesSync : fs.lutimesSync;
+	for (const path of targets) {
+		const current = !mtime || !atime ? stat(path) : undefined;
+		set(path, (atime || current!.atimeMs) / 1000, (mtime || current!.mtimeMs) / 1000);
+	}
+}
+
+/**
+ * Updates access and modification times when a native prebuild is unavailable.
+ */
+async function updateFallback(paths: string[], [, mtime, atime]: Times, followLinks: boolean): Promise<void> {
+	if (!mtime && !atime) return;
+
+	const fs = require('fs') as typeof import('fs');
+	const { promisify } = require('util') as typeof import('util');
+	const stat = promisify(followLinks ? fs.stat : fs.lstat);
+	const set = promisify(followLinks ? fs.utimes : fs.lutimes);
+	for (const path of paths) {
+		const current = !mtime || !atime ? await stat(path) : undefined;
+		await set(path, (atime || current!.atimeMs) / 1000, (mtime || current!.mtimeMs) / 1000);
+	}
+}
+
+/**
+ * Loads the bundled binary matching the running Node executable.
+ */
+function loadBinding(): NativeBinding | null {
+	if (binding !== undefined) return binding;
+
+	const fs = require('fs') as typeof import('fs');
+	const path = require('path') as typeof import('path');
+	if (process.arch === 'ppc64' && (require('os') as typeof import('os')).endianness() === 'BE') {
+		return binding = null;
+	}
+	const libc = process.platform === 'linux' ? linuxLibc(fs) : '';
+	const platform = [process.platform, process.arch, libc].filter(Boolean).join('-');
+	const filename = path.join(__dirname, '..', 'prebuilds', `${platform}.node`);
+	binding = fs.existsSync(filename) ? require(filename) as NativeBinding : null;
+	return binding;
+}
+
+/**
+ * Identifies musl from the libraries mapped into the current Linux process.
+ */
+function linuxLibc(fs: typeof import('fs')): 'musl' | 'gnu' {
+	const musl = /\b(?:ld-musl-|libc\.musl-)/;
+	try {
+		return musl.test(fs.readFileSync('/proc/self/maps', 'utf8')) ? 'musl' : 'gnu';
+	}
+	catch {
+		// A Linux sandbox may leave /proc unmounted.
+		const report = process.report?.getReport() as { sharedObjects?: string[] } | undefined;
+		return report?.sharedObjects?.some(object => musl.test(object)) ? 'musl' : 'gnu';
+	}
+}
+
+/**
+ * Validates all paths before changing any timestamps.
+ */
+function normalizePaths(paths: Paths): string[] {
+	if (typeof paths === 'string') {
+		assertPath('path', paths);
+		return [paths];
+	}
+	if (!Array.isArray(paths)) throw new Error('Path must be a string or array');
+
+	for (let i = 0; i < paths.length; i++) {
+		assertPath(`paths[${i}]`, paths[i]);
+	}
+	return paths;
+}
+
+/**
+ * Rejects values that cannot be passed to a filesystem operation.
+ */
+function assertPath(key: string, value: unknown): void {
+	if (typeof value !== 'string') throw new Error(`${key} must be a string`);
+	if (!value.length) throw new Error(`${key} must not be empty`);
+	if (value.includes('\0')) throw new Error(`${key} must be a string without null bytes`);
+}
+
+/**
+ * Converts timestamps to the integer millisecond values used by the binding.
+ */
+function normalizeTimes(options: TimeOptions): Times {
+	if (typeof options === 'number' || options instanceof Date) {
+		options = { btime: options, mtime: options, atime: options };
+	}
+	if (options == null) return [0, 0, 0];
+	if (typeof options !== 'object') throw new Error('Options must be an object');
+
+	return [
+		normalizeTime('btime', options.btime),
+		normalizeTime('mtime', options.mtime),
+		normalizeTime('atime', options.atime),
+	];
+}
+
+/**
+ * Validates the supported 48-bit timestamp range and accepts Date-like values.
+ */
+function normalizeTime(key: string, input: unknown): number {
+	if (input === undefined) return 0;
+	let time: unknown = input;
+	if (input !== null && typeof input === 'object' && 'getTime' in input && typeof input.getTime === 'function') {
+		time = input.getTime();
+	}
+	else if (typeof input !== 'number') {
+		throw new Error(`${key} must be a number or Date`);
+	}
+
+	if (time === undefined) return 0;
+	if (typeof time !== 'number') throw new Error(`${key} must be a number or undefined`);
+	if (Math.floor(time) !== time) throw new Error(`${key} must be an integer`);
+	if (time < 0) throw new Error(`${key} must be a positive integer`);
+	const max = 2 ** 48 - 1;
+	if (time > max) throw new Error(`${key} must not be more than ${max}`);
+	return time;
+}

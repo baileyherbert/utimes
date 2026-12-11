@@ -1,37 +1,15 @@
 {
 	"compilerOptions": {
+		"target": "ES2018",
+		"module": "Node16",
+		"rootDir": "src",
 		"outDir": "dist",
-
-		"module": "commonjs",
-		"moduleResolution": "node",
-
-		"target": "es6",
-		"lib": ["es6"],
-
-		"declaration": true,
-		"declarationMap": false,
-		"sourceMap": true,
-
-		"downlevelIteration": true,
-		"esModuleInterop": true,
-		"experimentalDecorators": true,
-		"resolveJsonModule": true,
-
-		"alwaysStrict": true,
+		"types": ["node"],
 		"strict": true,
 		"noEmitOnError": true,
-		"noFallthroughCasesInSwitch": true,
-		"noUnusedLocals": false,
-		"noUnusedParameters": false,
-		"noImplicitReturns": true,
-		"importsNotUsedAsValues": "remove",
-
-		"skipLibCheck": true,
-		"stripInternal": true,
-		"removeComments": false,
-
-		"newLine": "lf"
+		"declaration": true,
+		"sourceMap": true,
+		"skipLibCheck": true
 	},
-	"include": ["src/**/*.ts"],
-	"exclude": ["node_modules", "lib", "tests"]
+	"include": ["src/**/*.ts"]
 }

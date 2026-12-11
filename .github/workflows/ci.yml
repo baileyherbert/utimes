@@ -1,0 +1,236 @@
+name: Build, test, and package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified tarball to npm from a version tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_TERM_COLOR: always
+  npm_config_min_release_age: '7'
+
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: targets
+        run: |
+          echo "matrix=$(jq -c '{include: .}' scripts/platforms.json)" >> "$GITHUB_OUTPUT"
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  build:
+    name: ${{ matrix.id }}
+    needs: targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Build JavaScript
+        run: npm ci --ignore-scripts && npm run build:js
+
+      - name: Install Rust
+        if: '!matrix.freebsd'
+        run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal --target "${{ matrix.target }}"
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: startsWith(matrix.id, 'linux-')
+        with:
+          version: '0.15.2'
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: startsWith(matrix.id, 'linux-')
+        with:
+          tool: cargo-zigbuild@0.24.1
+
+      - name: Build Linux addon
+        if: startsWith(matrix.id, 'linux-')
+        run: node scripts/build-native.mjs --zigbuild --target "${{ matrix.target }}"
+
+      - name: Build macOS and Windows addon
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: node scripts/build-native.mjs --target "${{ matrix.target }}"
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.id == 'darwin-x64' && '10.13' || '11.0' }}
+
+      - name: Remove Linux dependencies before syncing the workspace
+        if: matrix.freebsd
+        run: rm -rf node_modules
+
+      - name: Start FreeBSD guest
+        if: matrix.freebsd
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: freebsd
+          architecture: ${{ matrix.freebsd }}
+          version: '14.5'
+          cpu_count: 3
+          memory: 4G
+          shell: sh
+
+      - name: Build and test FreeBSD addon
+        if: matrix.freebsd
+        shell: cpa.sh {0}
+        run: |
+          set -eu
+          sudo pkg install -y rust node24
+          export CARGO_TARGET_DIR
+          CARGO_TARGET_DIR=$(mktemp -d)
+          trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
+          node scripts/build-native.mjs
+          node tests/package-smoke.cjs . "${{ matrix.id }}"
+
+      - name: Run Vitest suite
+        if: matrix.suite
+        run: npm test
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.nodeArch
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.nodeArch }}
+
+      - name: Verify native loading
+        if: matrix.suite || matrix.nodeArch
+        run: node tests/package-smoke.cjs . "${{ matrix.id }}"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.qemu
+        with:
+          platforms: ${{ matrix.qemu }}
+
+      - name: Verify Linux addon in its target runtime
+        if: matrix.image
+        env:
+          IMAGE: ${{ matrix.image }}
+          PLATFORM: ${{ matrix.dockerPlatform }}
+          APT_NODE: ${{ matrix.aptNode }}
+          PREBUILD: ${{ matrix.id }}
+        run: |
+          docker run --rm --platform "$PLATFORM" --volume "$PWD:/work:ro" --workdir /work "$IMAGE" sh -euc '
+            if [ "$1" = true ]; then
+              apt-get update -qq
+              apt-get install -y --no-install-recommends nodejs
+            fi
+            node --jitless tests/package-smoke.cjs . "$2"
+          ' sh "$APT_NODE" "$PREBUILD"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuild-${{ matrix.id }}
+          path: prebuilds/${{ matrix.id }}.node
+          if-no-files-found: error
+
+  package:
+    needs: [lint, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuild-*
+          path: prebuilds
+          merge-multiple: true
+      - run: npm ci --ignore-scripts
+
+      - name: Set npm version from the tag
+        if: github.ref_type == 'tag'
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Expected a version tag such as v6.0.0 or v6.0.0-rc.1"
+            exit 1
+          fi
+          npm version "${GITHUB_REF_NAME#v}" --ignore-scripts --no-git-tag-version
+
+      - run: npm run pack:release
+
+      - name: Install the tarball offline
+        run: |
+          npm install --offline --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/utimes-consumer" "$PWD"/packages/*.tgz
+          node tests/package-smoke.cjs "$RUNNER_TEMP/utimes-consumer/node_modules/utimes" linux-x64-gnu
+
+      - name: Verify the filesystem fallback
+        run: |
+          mkdir "$RUNNER_TEMP/utimes-fallback"
+          cp -r "$RUNNER_TEMP/utimes-consumer/node_modules/utimes/"{dist,package.json} "$RUNNER_TEMP/utimes-fallback"
+          node tests/package-smoke.cjs "$RUNNER_TEMP/utimes-fallback" fallback
+
+      - name: Set up minimum supported Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '10.2.0'
+      - run: node tests/package-smoke.cjs "$RUNNER_TEMP/utimes-consumer/node_modules/utimes" linux-x64-gnu
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: packages/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: packages
+      - name: Publish with npm trusted publishing
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          dist_tag=latest
+          if [[ "$version" == *-* ]]; then dist_tag=next; fi
+          npm publish "packages/utimes-$version.tgz" --ignore-scripts --access public --tag "$dist_tag"
